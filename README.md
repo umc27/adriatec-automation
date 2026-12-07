@@ -1,6 +1,6 @@
 # Adriatec Automation
 
-Public source repository for reusable automation utilities and operational tooling used around Adriatec websites and Ubuntu. Machine-specific settings and runtime data remain local.
+Source-available repository for reusable automation utilities and operational tooling used around Adriatec websites and Ubuntu. Machine-specific settings and runtime data remain local.
 
 ## Contents
 
@@ -51,7 +51,7 @@ See [mcp/system-manager/README.md](mcp/system-manager/README.md). The server exp
 
 ## Security boundary
 
-This repository is prepared for public visibility. Keep it limited to reviewed, reusable source code and documentation; never add personal data, customer records, machine-specific configuration or secrets.
+Keep this repository limited to reviewed, reusable source code and documentation; never add personal data, customer records, machine-specific configuration or secrets.
 
 Never commit:
 - API keys, passwords, access tokens, SSH keys, certificates or Cloudflare tunnel credentials.
@@ -66,6 +66,14 @@ The background-job helper executes shell commands supplied by its local operator
 ## Scope decisions
 
 This repository focuses on reusable technical automation. Personal daily-life routines, personal TV/phone pairing records, device tokens and machine-specific configuration are intentionally excluded. A later project can add an adapter only after it has been generalized and reviewed for secrets.
+
+## License and intellectual property
+
+The original source code and documentation owned or authorized for licensing by the rights holder are published under the **Adriatec Source-Available Commercial License (ASACL) v1.0**. Read the [LICENSE](LICENSE) file before using this repository.
+
+This is a proprietary source-available license, not an OSI-approved open-source license. Commercial use, production deployment, resale, redistribution, or commercial integration requires a separate written license.
+
+Third-party dependencies and their package metadata, as well as third-party materials and trademarks, are not relicensed by this document. Their respective rights and license terms remain applicable.
 
 ## Verification status
 
