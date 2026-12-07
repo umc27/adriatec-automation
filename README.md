@@ -1,6 +1,6 @@
 # Adriatec Automation
 
-Private repository for reusable automation utilities and operational tooling used around Adriatec websites and the Ubuntu environment.
+Public source repository for reusable automation utilities and operational tooling used around Adriatec websites and Ubuntu. Machine-specific settings and runtime data remain local.
 
 ## Contents
 
@@ -51,7 +51,7 @@ See [mcp/system-manager/README.md](mcp/system-manager/README.md). The server exp
 
 ## Security boundary
 
-This repository must remain **Private**.
+This repository is prepared for public visibility. Keep it limited to reviewed, reusable source code and documentation; never add personal data, customer records, machine-specific configuration or secrets.
 
 Never commit:
 - API keys, passwords, access tokens, SSH keys, certificates or Cloudflare tunnel credentials.
