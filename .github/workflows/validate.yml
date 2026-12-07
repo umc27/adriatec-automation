@@ -1,0 +1,26 @@
+name: Validate automation sources
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validate Python CLI syntax
+        run: python -m py_compile tools/ubuntu-job
+      - name: Validate shell script syntax
+        run: bash -n scripts/site-health-check.sh
+      - name: Validate MCP server syntax
+        run: node --check mcp/system-manager/index.js

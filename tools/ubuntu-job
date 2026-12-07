@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Local background job manager for operator-reviewed shell commands.
+
+Environment:
+  ADRIATEC_JOB_ROOT  Directory used for job metadata, runner scripts and logs.
+  ADRIATEC_JOB_CWD   Working directory used by launched commands.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+import uuid
+from collections import deque
+from pathlib import Path
+
+HOME = Path.home()
+ROOT = Path(os.environ.get(
+    "ADRIATEC_JOB_ROOT",
+    HOME / ".local" / "state" / "adriatec-automation" / "background-jobs",
+)).expanduser()
+WORKDIR = Path(os.environ.get("ADRIATEC_JOB_CWD", str(HOME))).expanduser()
+MAX_COMMAND_LENGTH = 50_000
+
+
+def setup() -> None:
+    ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        ROOT.chmod(0o700)
+    except OSError:
+        pass
+
+
+def paths(job_id: str) -> tuple[Path, Path, Path, Path, Path]:
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise SystemExit("Invalid job ID.")
+    job_dir = ROOT / job_id
+    return (
+        job_dir,
+        job_dir / "job.json",
+        job_dir / "runner.sh",
+        job_dir / "output.log",
+        job_dir / "exit_code",
+    )
+
+
+def read_meta(job_id: str):
+    job_dir, meta_path, runner_path, output_path, exit_path = paths(job_id)
+    if not meta_path.is_file():
+        raise SystemExit(f"Job not found: {job_id}")
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"Cannot read job metadata: {exc}") from exc
+    return job_dir, meta_path, runner_path, output_path, exit_path, meta
+
+
+def process_is_alive(pid: int | None) -> bool:
+    if not pid:
+        return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def job_status(job_id: str) -> dict:
+    _, _, _, _, exit_path, meta = read_meta(job_id)
+    code = exit_path.read_text(encoding="utf-8").strip() if exit_path.exists() else None
+    if code is not None:
+        state = "stopped" if code == "143" else "completed"
+    else:
+        state = "running" if process_is_alive(meta.get("pid")) else "unknown_or_interrupted"
+    return {
+        "job_id": job_id,
+        "label": meta.get("label", ""),
+        "status": state,
+        "exit_code": int(code) if code is not None else None,
+        "pid": meta.get("pid"),
+        "created_at": meta.get("created_at"),
+        "command_preview": meta.get("command_preview", ""),
+    }
+
+
+def write_json(path: Path, data: dict, mode: int = 0o600) -> None:
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    path.chmod(mode)
+
+
+def start_job(label: str, command_parts: list[str]) -> None:
+    command = " ".join(command_parts).strip()
+    if command.startswith("--"):
+        command = command[2:].lstrip()
+    if not command:
+        raise SystemExit("Usage: ubuntu-job start --label LABEL -- COMMAND")
+    if len(command) > MAX_COMMAND_LENGTH:
+        raise SystemExit(f"Command exceeds the {MAX_COMMAND_LENGTH:,}-character limit.")
+    if not WORKDIR.is_dir():
+        raise SystemExit(f"Working directory does not exist: {WORKDIR}")
+
+    job_id = uuid.uuid4().hex
+    job_dir, meta_path, runner_path, output_path, exit_path = paths(job_id)
+    job_dir.mkdir(mode=0o700)
+    job_dir.chmod(0o700)
+
+    runner = (
+        "#!/usr/bin/env bash\n"
+        "set +e\n"
+        f"{command}\n"
+        "rc=$?\n"
+        f"printf '%s\\n' \"$rc\" > {json.dumps(str(exit_path))}\n"
+        'exit "$rc"\n'
+    )
+    runner_path.write_text(runner, encoding="utf-8")
+    runner_path.chmod(0o700)
+
+    metadata = {
+        "job_id": job_id,
+        "label": label[:120],
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "pid": None,
+        "command_preview": command[:300],
+    }
+    write_json(meta_path, metadata)
+
+    output_path.touch(mode=0o600)
+    output_path.chmod(0o600)
+    with output_path.open("ab") as output:
+        process = subprocess.Popen(
+            ["/bin/bash", str(runner_path)],
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            cwd=str(WORKDIR),
+            start_new_session=True,
+            close_fds=True,
+        )
+
+    metadata["pid"] = process.pid
+    write_json(meta_path, metadata)
+    print(json.dumps({
+        "job_id": job_id,
+        "pid": process.pid,
+        "status": "running",
+        "label": label[:120],
+        "output_file": str(output_path),
+    }, ensure_ascii=False, indent=2))
+
+
+def show_output(job_id: str, line_count: int) -> None:
+    _, _, _, output_path, _, _ = read_meta(job_id)
+    if not output_path.exists():
+        print("(no output yet)")
+        return
+    line_count = max(1, min(1000, line_count))
+    with output_path.open("r", encoding="utf-8", errors="replace") as handle:
+        last_lines = deque(handle, maxlen=line_count)
+    print("".join(last_lines), end="")
+
+
+def list_jobs() -> None:
+    rows = []
+    if ROOT.exists():
+        for child in ROOT.iterdir():
+            if child.is_dir() and re.fullmatch(r"[0-9a-f]{32}", child.name):
+                try:
+                    rows.append(job_status(child.name))
+                except (OSError, ValueError, SystemExit):
+                    continue
+    rows.sort(key=lambda row: row.get("created_at") or "", reverse=True)
+    print(json.dumps(rows[:100], ensure_ascii=False, indent=2))
+
+
+def stop_job(job_id: str) -> None:
+    _, _, _, _, exit_path, meta = read_meta(job_id)
+    if exit_path.exists():
+        print(json.dumps({"job_id": job_id, "status": "already_completed"}))
+        return
+    pid = meta.get("pid")
+    if not pid:
+        raise SystemExit("Job has no recorded PID.")
+    try:
+        os.killpg(int(pid), signal.SIGTERM)
+        exit_path.write_text("143\n", encoding="utf-8")
+        exit_path.chmod(0o600)
+        print(json.dumps({"job_id": job_id, "status": "SIGTERM_sent", "pid": pid}))
+    except ProcessLookupError:
+        print(json.dumps({"job_id": job_id, "status": "process_not_found", "pid": pid}))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="ubuntu-job")
+    subparsers = parser.add_subparsers(dest="action", required=True)
+
+    start_parser = subparsers.add_parser("start", help="start a shell command as a background job")
+    start_parser.add_argument("--label", default="")
+    start_parser.add_argument("command", nargs=argparse.REMAINDER)
+
+    status_parser = subparsers.add_parser("status", help="show one job's status")
+    status_parser.add_argument("job_id")
+
+    output_parser = subparsers.add_parser("output", help="show recent output from one job")
+    output_parser.add_argument("job_id")
+    output_parser.add_argument("--lines", type=int, default=80)
+
+    subparsers.add_parser("list", help="list the latest 100 jobs")
+
+    stop_parser = subparsers.add_parser("stop", help="send SIGTERM to a job's process group")
+    stop_parser.add_argument("job_id")
+
+    args = parser.parse_args()
+    setup()
+
+    if args.action == "start":
+        start_job(args.label, args.command)
+    elif args.action == "status":
+        print(json.dumps(job_status(args.job_id), ensure_ascii=False, indent=2))
+    elif args.action == "output":
+        show_output(args.job_id, args.lines)
+    elif args.action == "list":
+        list_jobs()
+    elif args.action == "stop":
+        stop_job(args.job_id)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        print("Interrupted.", file=sys.stderr)
+        raise SystemExit(130)
